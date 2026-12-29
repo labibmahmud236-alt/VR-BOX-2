@@ -18,6 +18,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.labib.vrbox.update.UpdateInfo
+import com.labib.vrbox.update.UpdateManager
+import java.util.concurrent.Executors
 
 /**
  * Normal 2D setup screen. All system permission dialogs happen HERE,
@@ -98,10 +101,103 @@ class MainActivity : AppCompatActivity() {
             "ফোনটি landscape করে VR বক্সে ঢোকান। স্ক্রিনে দুই চোখের জন্য আলাদা ছবি " +
             "(side-by-side) দেখাবে, lens distortion correction সহ।"
         ))
+        root.addView(title("ধাপ ৩: Update", 20f))
+        root.addView(body(
+            "বর্তমান version: ${BuildConfig.VERSION_NAME}। নতুন version এলে অ্যাপ খুললেই " +
+            "এখানে update window আসবে — GitHub থেকে আলাদা করে download করতে হবে না।"
+        ))
+        root.addView(actionButton("🔄 Update আছে কিনা দেখুন") {
+            checkForUpdate(manual = true)
+        })
         val scroll = ScrollView(this).apply { addView(root) }
         scroll.setBackgroundColor(Color.rgb(11, 14, 20))
         setContentView(scroll)
         refreshStatus()
+        // Automatic update check on every app open.
+        checkForUpdate(manual = false)
+    }
+
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private var updateDialogShown = false
+
+    private fun checkForUpdate(manual: Boolean) {
+        if (manual) {
+            Toast.makeText(this, "Update খুঁজছি…", Toast.LENGTH_SHORT).show()
+        }
+        updateExecutor.execute {
+            val info = UpdateManager.checkForUpdate()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    info != null && !updateDialogShown -> showUpdateDialog(info)
+                    manual -> Toast.makeText(
+                        this,
+                        "আপনি সর্বশেষ version (${BuildConfig.VERSION_NAME}) ব্যবহার করছেন ✅",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        updateDialogShown = true
+        val sizeMb = if (info.apkSizeBytes > 0)
+            " (${info.apkSizeBytes / (1024 * 1024)} MB)" else ""
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🎉 নতুন update: v${info.versionName}")
+            .setMessage(
+                "বর্তমান: v${BuildConfig.VERSION_NAME} → নতুন: v${info.versionName}$sizeMb\n\n" +
+                    info.releaseNotes.take(600)
+            )
+            .setPositiveButton("⬇ Update করুন") { _, _ -> startUpdateDownload(info) }
+            .setNegativeButton("পরে") { _, _ -> updateDialogShown = false }
+            .setCancelable(true)
+            .show()
+    }
+
+    private fun startUpdateDownload(info: UpdateInfo) {
+        if (!UpdateManager.canInstall(this)) {
+            Toast.makeText(
+                this,
+                "প্রথমবার Android-এর অনুমতি লাগবে: 'Allow from this source' চালু করে ফিরে আসুন, তারপর আবার Update চাপুন।",
+                Toast.LENGTH_LONG
+            ).show()
+            UpdateManager.requestInstallPermission(this)
+            updateDialogShown = false
+            return
+        }
+        val progressText = TextView(this).apply {
+            text = "Download হচ্ছে… 0%"
+            textSize = 18f
+            setPadding(64, 48, 64, 48)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("v${info.versionName} download হচ্ছে")
+            .setView(progressText)
+            .setCancelable(false)
+            .show()
+        updateExecutor.execute {
+            val apk = UpdateManager.downloadUpdate(this, info) { percent ->
+                runOnUiThread { progressText.text = "Download হচ্ছে… $percent%" }
+            }
+            runOnUiThread {
+                dialog.dismiss()
+                updateDialogShown = false
+                if (apk != null) {
+                    Toast.makeText(
+                        this, "Download শেষ — এখন Install চাপুন", Toast.LENGTH_LONG
+                    ).show()
+                    UpdateManager.installApk(this, apk)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Download হয়নি — internet দেখে আবার চেষ্টা করুন",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     override fun onResume() {

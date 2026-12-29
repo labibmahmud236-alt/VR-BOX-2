@@ -62,6 +62,14 @@ gaze cursor on/off, hand calibration (চার ধার)।
 thread-এ ১৫–৩০ fps (settings অনুযায়ী); ফোন গরম হলে (thermal status)
 render scale ও hand fps নিজে থেকে কমে।
 
+## In-app update
+
+অ্যাপ খুললেই GitHub Releases-এ নতুন version আছে কিনা নিজে থেকে check করে;
+থাকলে update window আসে, এক click-এ download (progress সহ) হয়ে system
+installer খোলে — বারবার GitHub থেকে manually download করতে হয় না।
+2D setup স্ক্রিনে "Update আছে কিনা দেখুন" বোতামও আছে। প্রথমবার Android
+"install unknown apps" অনুমতি চাইবে — এটা Android-এর নিরাপত্তা নিয়ম।
+
 ## প্রযুক্তি / Architecture
 
 - Kotlin, native Android, minSdk 26, targetSdk/compileSdk 34, landscape immersive

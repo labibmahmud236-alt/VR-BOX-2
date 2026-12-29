@@ -1,5 +1,10 @@
 <resources>
-    <style name="Theme.VRBox" parent="android:Theme.Material.NoActionBar">
+    <!-- Must descend from Theme.AppCompat: both activities are AppCompatActivity.
+         A plain android:Theme parent crashes the app on launch. -->
+    <style name="Theme.VRBox" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#F5C518</item>
+        <item name="colorPrimaryDark">#0B0E14</item>
+        <item name="colorAccent">#F5C518</item>
         <item name="android:windowBackground">#0B0E14</item>
         <item name="android:statusBarColor">#0B0E14</item>
         <item name="android:navigationBarColor">#0B0E14</item>
