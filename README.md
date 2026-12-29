@@ -62,6 +62,19 @@ gaze cursor on/off, hand calibration (চার ধার)।
 thread-এ ১৫–৩০ fps (settings অনুযায়ী); ফোন গরম হলে (thermal status)
 render scale ও hand fps নিজে থেকে কমে।
 
+## v1.1.0 — Customize, dual screen, mouse
+
+- **Head tracking fix:** v1.0.x-এর rotation conversion ভুল ছিল (world উল্টাপাল্টা
+  ঘুরত)। সঠিক landscape conversion + VR খুললেই auto-recenter।
+- **Mouse-arrow cursor:** হাত ক্যামেরার সামনে এলেই বড় সাদা arrow cursor দেখা যায়,
+  pinch-এ সবুজ হয়। যেকোনো হাতই চলবে (settings-এ বাম/ডান বেছে নেওয়া যায়)।
+- **Bluetooth mouse:** pair করা থাকলে VR-এর ভেতরে mouse দিয়ে cursor, click,
+  drag, wheel scroll; right click = back, middle click = recenter।
+- **Dual screen:** পাশে দ্বিতীয় ভাসমান screen (ভিডিওর পাশে ব্রাউজার / ব্রাউজারের
+  পাশে ভিডিও / menu)। বামে-ডানে বসানো, আকার বদলানো যায়।
+- **Screen নিজের মতো:** Home/bar থেকে বড়-ছোট, scene আগের/পরের; screen-এর
+  উপরের ধার ধরে টেনে সরানো, নিচের-ডান কোণ টেনে আকার বদল — সব save থাকে।
+
 ## In-app update
 
 অ্যাপ খুললেই GitHub Releases-এ নতুন version আছে কিনা নিজে থেকে check করে;

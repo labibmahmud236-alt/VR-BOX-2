@@ -41,6 +41,7 @@ class VrUi(private val settings: SettingsStore) {
 
     // ---- data supplied by the activity ----
     var handDetected: Boolean = false
+    var mouseConnected: Boolean = false
     var fps: Int = 0
     var statusMessage: String = ""
     var videos: List<VideoItem> = emptyList()
@@ -129,8 +130,8 @@ class VrUi(private val settings: SettingsStore) {
             Screen.LISTS -> drawLists(c)
             Screen.SUBTITLES -> drawSubtitles(c)
         }
-        if (!handDetected && screen != Screen.CALIBRATION) {
-            banner(c, "✋ হাত দেখা যাচ্ছে না — VR বক্সের সামনে হাত রাখুন  •  Hand not detected")
+        if (!handDetected && !mouseConnected && screen != Screen.CALIBRATION) {
+            banner(c, "✋ হাত দেখা যাচ্ছে না — বক্সের সামনে হাত রাখুন / Bluetooth mouse চালু করুন")
         }
         if (statusMessage.isNotBlank()) {
             smallPaint.textSize = 30f
@@ -250,13 +251,31 @@ class VrUi(private val settings: SettingsStore) {
             button(c, mainRegions, id, x0 + col * (bw + gap), 250f + row * (bh + gap),
                 bw, bh, label, 44f)
         }
+        // Quick customize row: scene / screen size / dual screen
+        val quick = listOf(
+            "scene:prev" to "⏮ Scene",
+            "scene:next" to "Scene ⏭",
+            "screen:-" to "🖥 − ছোট",
+            "screen:+" to "🖥 + বড়",
+            "dual:toggle" to if (settings.dualScreen) "🖥🖥 Dual: চালু" else "🖥🖥 Dual: বন্ধ",
+            "nav:recenter" to "◎ Recenter"
+        )
+        val qw = (MAIN_W - 96f) / quick.size
+        quick.forEachIndexed { i, (id, label) ->
+            button(c, mainRegions, id, 48f + i * qw + 4f, 648f, qw - 8f, 92f, label, 34f)
+        }
         smallPaint.textSize = 32f
         val sceneName = scenes.getOrNull(settings.sceneIndex)?.nameBn ?: ""
-        drawCentered(c, "Scene: $sceneName   •   ${fps} fps   •   " +
-            if (handDetected) "হাত পাওয়া গেছে ✓" else "হাত পাওয়া যায়নি",
-            MAIN_W / 2f, 760f, smallPaint)
-        drawCentered(c, "Swipe ←/→ = Back/Forward • Pinch ধরে টানুন = Scroll",
-            MAIN_W / 2f, 815f, smallPaint)
+        val inputStatus = when {
+            handDetected && mouseConnected -> "হাত ✓ • Mouse ✓"
+            handDetected -> "হাত পাওয়া গেছে ✓"
+            mouseConnected -> "Mouse পাওয়া গেছে ✓"
+            else -> "হাত/Mouse পাওয়া যায়নি"
+        }
+        drawCentered(c, "Scene: $sceneName   •   ${fps} fps   •   $inputStatus",
+            MAIN_W / 2f, 800f, smallPaint)
+        drawCentered(c, "Screen সরাতে: উপরের ধার pinch ধরে টানুন • আকার: নিচের-ডান কোণ টানুন",
+            MAIN_W / 2f, 852f, smallPaint)
     }
 
     private fun drawVideos(c: Canvas) {
@@ -359,31 +378,47 @@ class VrUi(private val settings: SettingsStore) {
     private fun settingRow(
         c: Canvas, y: Float, label: String, value: String, id: String
     ) {
-        textPaint.textSize = 36f
-        c.drawText(label, 70f, y + 54f, textPaint)
-        button(c, mainRegions, "set:$id:-", 880f, y, 120f, 78f, "−", 44f)
-        textPaint.textSize = 36f
-        drawCentered(c, value, 1140f, y + 54f, textPaint)
-        button(c, mainRegions, "set:$id:+", 1280f, y, 120f, 78f, "+", 44f)
+        textPaint.textSize = 34f
+        c.drawText(label, 70f, y + 50f, textPaint)
+        button(c, mainRegions, "set:$id:-", 880f, y, 120f, 72f, "−", 44f)
+        textPaint.textSize = 34f
+        drawCentered(c, value, 1140f, y + 50f, textPaint)
+        button(c, mainRegions, "set:$id:+", 1280f, y, 120f, 72f, "+", 44f)
     }
 
     private fun drawSettings(c: Canvas) {
-        header(c, "⚙ সেটিংস")
-        var y = 138f
-        val step = 92f
-        settingRow(c, y, "Lens distortion (k1)", "%.2f".format(settings.distortionK1), "dist"); y += step
-        settingRow(c, y, "চোখের দূরত্ব IPD", "${(settings.eyeHalfDistance * 2000).toInt()} mm", "ipd"); y += step
+        header(c, "⚙ সেটিংস / Customize")
+        var y = 132f
+        val step = 80f
         settingRow(c, y, "Screen আকার", "%.1f m".format(settings.screenWidthM), "screenw"); y += step
         settingRow(c, y, "Screen দূরত্ব", "%.1f m".format(settings.screenDistanceM), "screend"); y += step
+        settingRow(c, y, "দ্বিতীয় Screen আকার", "%.1f m".format(settings.secondPanelWidthM), "secondw"); y += step
         settingRow(c, y, "Screen বাঁক (curve)", "${(settings.screenCurve * 100).toInt()}%", "curve"); y += step
+        settingRow(c, y, "Lens distortion (k1)", "%.2f".format(settings.distortionK1), "dist"); y += step
+        settingRow(c, y, "চোখের দূরত্ব IPD", "${(settings.eyeHalfDistance * 2000).toInt()} mm", "ipd"); y += step
         settingRow(c, y, "Brightness", "${(settings.brightness * 100).toInt()}%", "bright"); y += step
         settingRow(c, y, "হাতের sensitivity", "%.2f".format(settings.handSensitivity), "sens"); y += step
-        settingRow(c, y, "Camera fps (hand)", "${settings.cameraFps}", "fps"); y += step
-        // Toggles row
-        button(c, mainRegions, "set:hand:toggle", 70f, y, 640f, 84f,
-            "হাত: ${if (settings.preferLeftHand) "বাম (Left)" else "ডান (Right)"}", 36f)
-        button(c, mainRegions, "set:gaze:toggle", 740f, y, 640f, 84f,
-            "Gaze cursor: ${if (settings.gazeFallback) "চালু" else "বন্ধ"}", 36f)
+        settingRow(c, y, "Mouse sensitivity", "%.2f".format(settings.mouseSensitivity), "mousesens"); y += step
+        // Toggle buttons, two rows of three
+        val handLabel = when (settings.handMode) {
+            1 -> "হাত: ডান (Right)"; 2 -> "হাত: বাম (Left)"; else -> "হাত: যেকোনো ✓"
+        }
+        val toggles = listOf(
+            "set:dual:toggle" to if (settings.dualScreen) "🖥🖥 Dual Screen: চালু" else "🖥🖥 Dual Screen: বন্ধ",
+            "set:secondside:toggle" to
+                if (settings.secondPanelSide > 0) "দ্বিতীয় Screen: ডানে ➡" else "⬅ দ্বিতীয় Screen: বামে",
+            "set:hand:toggle" to handLabel,
+            "set:gaze:toggle" to "Gaze cursor: ${if (settings.gazeFallback) "চালু" else "বন্ধ"}",
+            "set:headflip:toggle" to
+                if (settings.headFlip) "ফোন উল্টা করে ঢোকানো: হ্যাঁ" else "ফোন উল্টা করে ঢোকানো: না",
+            "panels:reset" to "↺ Screen অবস্থান Reset"
+        )
+        val tw = (MAIN_W - 96f) / 3f
+        toggles.forEachIndexed { i, (id, label) ->
+            val col = i % 3; val row = i / 3
+            button(c, mainRegions, id, 48f + col * tw + 4f, y + row * 92f,
+                tw - 8f, 84f, label, 32f)
+        }
     }
 
     private fun drawCalibration(c: Canvas) {
@@ -633,6 +668,10 @@ class VrUi(private val settings: SettingsStore) {
             "player:mode" to playerModeLabel,
             "player:subs" to "💬",
             "player:speed" to "${speed}×",
+            "screen:-" to "🖥−",
+            "screen:+" to "🖥+",
+            "dual:toggle" to "🖥🖥",
+            "scene:next" to "🏝⏭",
             "nav:home" to "🏠",
             "bar:hide" to "⬇"
         )
@@ -641,7 +680,7 @@ class VrUi(private val settings: SettingsStore) {
             button(c, barRegions, id, 36f + i * bw + 4f, 196f, bw - 8f, 120f, label, 36f)
         }
         smallPaint.textSize = 28f
-        drawCentered(c, "Screen আকার: pinch ধরে বামে/ডানে টানুন • খোলা হাত = bar লুকান/দেখান",
+        drawCentered(c, "Screen সরাতে উপরের ধার, আকার বদলাতে নিচের-ডান কোণ pinch ধরে টানুন",
             BAR_W / 2f, 356f, smallPaint)
     }
 
@@ -664,6 +703,10 @@ class VrUi(private val settings: SettingsStore) {
             "browser:bookmark" to if (browserBookmarked) "★" else "☆",
             "browser:extensions" to "🧩",
             "browser:keyboard" to "⌨ লিখুন",
+            "screen:-" to "🖥−",
+            "screen:+" to "🖥+",
+            "dual:toggle" to "🖥🖥",
+            "scene:next" to "🏝⏭",
             "nav:home" to "🏠",
             "bar:hide" to "⬇"
         )

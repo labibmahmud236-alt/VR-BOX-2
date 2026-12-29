@@ -72,7 +72,13 @@ class MainActivity : AppCompatActivity() {
             "• খোলা হাত ১ সেকেন্ড = menu দেখান/লুকান\n" +
             "• বামে/ডানে swipe = back / forward\n" +
             "• \"V\" চিহ্ন ১ সেকেন্ড = view recenter\n" +
-            "• হাত না পেলে gaze cursor: বোতামের দিকে ২ সেকেন্ড তাকিয়ে থাকুন"
+            "• হাত না পেলে gaze cursor: বোতামের দিকে ২ সেকেন্ড তাকিয়ে থাকুন\n\n" +
+            "🖱 Bluetooth mouse: ফোনের Bluetooth settings থেকে mouse pair করে " +
+            "VR-এ ঢুকলেই mouse দিয়ে cursor/click/scroll চলবে " +
+            "(right click = back, middle click = recenter)।\n" +
+            "🖥 Customize: Home স্ক্রিন থেকে scene বদল, screen বড়/ছোট, dual screen " +
+            "(পাশে দ্বিতীয় screen) চালু করা যায়। Screen সরাতে উপরের ধার, " +
+            "আকার বদলাতে নিচের-ডান কোণ pinch/mouse ধরে টানুন।"
         ))
         root.addView(title("ধাপ ১: Permission দিন (একবারই)", 20f))
         statusText = body("")

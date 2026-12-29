@@ -19,12 +19,15 @@ import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.labib.vrbox.browser.BrowserController
 import com.labib.vrbox.gl.ContentMode
+import com.labib.vrbox.gl.SecondContent
 import com.labib.vrbox.gl.VrRenderer
 import com.labib.vrbox.hand.HandState
 import com.labib.vrbox.hand.HandTracker
@@ -87,7 +90,16 @@ class VrActivity : AppCompatActivity() {
     private var gazeRegion: String? = null
     private var gazeSinceMs = 0L
 
-    private enum class PinchTarget { NONE, MAIN_UI, BAR, BROWSER_CONTENT, VIDEO_CONTENT }
+    private enum class PinchTarget {
+        NONE, MAIN_UI, BAR, BROWSER_CONTENT, VIDEO_CONTENT,
+        SECOND_UI, SECOND_BROWSER, SECOND_VIDEO, PANEL_MOVE, PANEL_RESIZE
+    }
+
+    // Bluetooth/USB mouse state
+    private var mouseConnected = false
+    private var lastMouseAtMs = 0L
+    private var mouseDown = false
+    private var panelDragSecond = false
 
     private val videoModes = listOf(
         Triple("2D", ContentMode.VIDEO, false),
@@ -110,7 +122,7 @@ class VrActivity : AppCompatActivity() {
         repository = VideoRepository(this)
         player = PlayerController(this)
         browser = BrowserController(this)
-        headTracker = com.labib.vrbox.head.HeadTracker(this)
+        headTracker = com.labib.vrbox.head.HeadTracker(this, settings)
         renderer = VrRenderer(settings, headTracker)
         tone = try { ToneGenerator(AudioManager.STREAM_MUSIC, 60) } catch (_: Exception) { null }
 
@@ -127,6 +139,7 @@ class VrActivity : AppCompatActivity() {
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         setContentView(glView)
+        setupMouse()
 
         handTracker = HandTracker(this, this, settings) { state ->
             runOnUiThread { onHandState(state) }
@@ -363,11 +376,24 @@ class VrActivity : AppCompatActivity() {
         }
         renderer.sbs3d = mode == AppMode.VIDEO && videoModes[videoModeIndex].third
         renderer.barVisible = mode != AppMode.MENU && barVisible
+        renderer.secondContent = when {
+            !settings.dualScreen -> SecondContent.NONE
+            mode == AppMode.VIDEO ->
+                if (browser.tabs.isNotEmpty()) SecondContent.BROWSER else SecondContent.MENU
+            mode == AppMode.BROWSER ->
+                if (player.current != null) SecondContent.VIDEO else SecondContent.MENU
+            else -> when {
+                browser.tabs.isNotEmpty() -> SecondContent.BROWSER
+                player.current != null -> SecondContent.VIDEO
+                else -> SecondContent.NONE
+            }
+        }
         updateRendererVideoAspect()
     }
 
     private fun redrawMain() {
         ui.handDetected = handDetected
+        ui.mouseConnected = mouseConnected
         ui.fps = renderer.fps
         renderer.setUiBitmap(ui.drawMain())
     }
@@ -410,12 +436,20 @@ class VrActivity : AppCompatActivity() {
         override fun run() {
             val now = System.currentTimeMillis()
             val detected = now - lastHandAtMs < 1500 && handDetected
-            if (detected != ui.handDetected) {
-                ui.handDetected = detected
-                renderer.handMissing = !detected
+            val mouseRecent = now - lastMouseAtMs < 4000
+            val mouseNow = isMouseConnected()
+            if (mouseNow != mouseConnected) {
+                mouseConnected = mouseNow
+                ui.mouseConnected = mouseNow
+                if (mouseNow) setStatus("🖱 Mouse পাওয়া গেছে — mouse দিয়েও চালাতে পারবেন")
                 if (mode == AppMode.MENU) redrawMain()
             }
-            if (!detected && settings.gazeFallback) updateGaze(now)
+            if (detected != ui.handDetected) {
+                ui.handDetected = detected
+                if (mode == AppMode.MENU) redrawMain()
+            }
+            renderer.handMissing = !detected && !mouseRecent
+            if (!detected && !mouseRecent && settings.gazeFallback) updateGaze(now)
             else renderer.gazeProgress = -1f
             ui.rawTipX = handTracker.lastRawTipX
             ui.rawTipY = handTracker.lastRawTipY
@@ -428,6 +462,171 @@ class VrActivity : AppCompatActivity() {
             }
             handler.postDelayed(this, 300)
         }
+    }
+
+
+    // ------------------------------------------------------------ mouse input
+    /**
+     * Bluetooth/USB mouse control. Pointer capture gives relative movement
+     * (like a PC mouse); the same arrow cursor + click/drag/scroll logic as
+     * hand pinch is reused. Left click = pinch, wheel = scroll,
+     * right click = back/home, middle click = recenter.
+     * Pair the mouse in Android Bluetooth settings first.
+     */
+    private fun isMouseConnected(): Boolean {
+        return try {
+            InputDevice.getDeviceIds().any { id ->
+                val dev = InputDevice.getDevice(id) ?: return@any false
+                dev.sources and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE &&
+                    !dev.isVirtual
+            }
+        } catch (_: Exception) { false }
+    }
+
+    private fun setupMouse() {
+        glView.isFocusable = true
+        glView.isFocusableInTouchMode = true
+        glView.requestFocus()
+        if (Build.VERSION.SDK_INT >= 26) {
+            glView.setOnCapturedPointerListener { _, event ->
+                handleMouseEvent(event, captured = true)
+                true
+            }
+            glView.post {
+                try { glView.requestPointerCapture() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemUi()
+            if (Build.VERSION.SDK_INT >= 26 && mouseConnected) {
+                glView.post {
+                    try { glView.requestPointerCapture() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    /** Hover/wheel events when pointer capture is not active. */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE) {
+            handleMouseEvent(event, captured = false)
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    /** Mouse clicks arrive as touch events with SOURCE_MOUSE if not captured. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE) {
+            handleMouseEvent(event, captured = false)
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun handleMouseEvent(event: MotionEvent, captured: Boolean) {
+        lastMouseAtMs = System.currentTimeMillis()
+        mouseConnected = true
+        ui.mouseConnected = true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                if (captured) {
+                    val gain = 0.0016f * settings.mouseSensitivity
+                    cursorX = (cursorX + event.x * gain).coerceIn(-1f, 1f)
+                    cursorY = (cursorY - event.y * gain).coerceIn(-1f, 1f)
+                } else if (glView.width > 0 && glView.height > 0) {
+                    // Absolute position across the whole display -> eye NDC.
+                    // Use the half the pointer is in so both eyes agree.
+                    val halfW = glView.width / 2f
+                    val localX = if (event.x > halfW) event.x - halfW else event.x
+                    cursorX = (localX / halfW * 2f - 1f).coerceIn(-1f, 1f)
+                    cursorY = (1f - event.y / glView.height * 2f).coerceIn(-1f, 1f)
+                }
+                renderer.cursorX = cursorX
+                renderer.cursorY = cursorY
+                renderer.cursorVisible = true
+                renderer.handMissing = false
+                if (mouseDown && pinchTarget != PinchTarget.NONE) onPinchMove()
+                updateHover()
+                lastCursorX = cursorX
+                lastCursorY = cursorY
+            }
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_DOWN -> {
+                when {
+                    event.buttonState and MotionEvent.BUTTON_SECONDARY != 0 ||
+                        event.actionButton == MotionEvent.BUTTON_SECONDARY -> {
+                        feedback(false)
+                        when (mode) {
+                            AppMode.BROWSER -> browser.goBack()
+                            AppMode.VIDEO -> {
+                                mode = AppMode.MENU; ui.screen = Screen.HOME
+                                applyMode(); redrawMain()
+                            }
+                            AppMode.MENU -> if (ui.screen != Screen.HOME) {
+                                ui.screen = Screen.HOME; redrawMain()
+                            }
+                        }
+                    }
+                    event.buttonState and MotionEvent.BUTTON_TERTIARY != 0 ||
+                        event.actionButton == MotionEvent.BUTTON_TERTIARY -> {
+                        headTracker.recenter()
+                        feedback(false)
+                        setStatus("◎ View recenter হয়েছে")
+                    }
+                    else -> {
+                        mouseDown = true
+                        renderer.cursorDown = true
+                        onPinchStart()
+                    }
+                }
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_UP -> {
+                if (mouseDown) {
+                    mouseDown = false
+                    renderer.cursorDown = false
+                    onPinchEnd()
+                }
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val wheel = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (wheel != 0f) onMouseWheel(wheel)
+            }
+        }
+    }
+
+    private fun onMouseWheel(wheel: Float) {
+        // Wheel up (positive) scrolls content down, like a PC browser.
+        val amount = wheel * 90f
+        val secondUv = uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid,
+            cursorX, cursorY)
+        when {
+            mode == AppMode.BROWSER ||
+                (secondUv != null && renderer.secondContent == SecondContent.BROWSER) -> {
+                val uv = if (mode == AppMode.BROWSER)
+                    uvInQuad(renderer.mainQuadNdc, renderer.mainQuadValid, cursorX, cursorY)
+                else secondUv
+                uv?.let { (u, v) ->
+                    val x = u * BrowserController.VIEWPORT_W
+                    val y = v * BrowserController.VIEWPORT_H
+                    browser.touchDown(x, y)
+                    browser.touchMove(x, y + amount * 2f)
+                    browser.touchUp(x, y + amount * 2f)
+                }
+            }
+            mode == AppMode.MENU -> {
+                ui.dragScroll(-amount)
+                redrawMain()
+            }
+            mode == AppMode.VIDEO -> {
+                player.setVolume(player.volume() + wheel * 0.05f)
+                redrawBar()
+            }
+        }
+        feedback(false)
     }
 
     // ------------------------------------------------------------ hand input
@@ -446,8 +645,10 @@ class VrActivity : AppCompatActivity() {
             renderer.gazeProgress = -1f
         } else {
             handDetected = false
-            renderer.cursorVisible = false
-            renderer.handMissing = true
+            if (System.currentTimeMillis() - lastMouseAtMs > 4000) {
+                renderer.cursorVisible = false
+                renderer.handMissing = true
+            }
         }
         ui.handDetected = handDetected
 
@@ -527,6 +728,24 @@ class VrActivity : AppCompatActivity() {
             ui.setHover(region)
             if (mode == AppMode.MENU) redrawMain() else if (barVisible) redrawBar()
         }
+        // Second-screen hover (menu buttons / browser page cursor)
+        if (pinchTarget == PinchTarget.NONE) {
+            uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid, cursorX, cursorY)
+                ?.let { (u, v) ->
+                    when (renderer.secondContent) {
+                        SecondContent.MENU -> {
+                            val region = ui.hitMain(u, v)
+                            if (region != ui.hoverId) {
+                                ui.setHover(region); redrawMain()
+                            }
+                        }
+                        SecondContent.BROWSER -> browser.hover(
+                            u * BrowserController.VIEWPORT_W,
+                            v * BrowserController.VIEWPORT_H)
+                        else -> Unit
+                    }
+                }
+        }
         // Browser hover so pages see the cursor
         if (mode == AppMode.BROWSER && pinchTarget == PinchTarget.NONE) {
             uvInQuad(renderer.mainQuadNdc, renderer.mainQuadValid, cursorX, cursorY)?.let { (u, v) ->
@@ -577,6 +796,47 @@ class VrActivity : AppCompatActivity() {
                 return
             }
         }
+        // Panel move/resize handles: top-centre strip = move,
+        // bottom-right corner = resize (works for both screens).
+        uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid, cursorX, cursorY)
+            ?.let { (u, v) ->
+                if (v < 0.07f && u in 0.3f..0.7f) {
+                    pinchTarget = PinchTarget.PANEL_MOVE; panelDragSecond = true; return
+                }
+                if (u > 0.93f && v > 0.92f) {
+                    pinchTarget = PinchTarget.PANEL_RESIZE; panelDragSecond = true; return
+                }
+            }
+        uvInQuad(renderer.mainQuadNdc, renderer.mainQuadValid, cursorX, cursorY)
+            ?.let { (u, v) ->
+                if (v < 0.06f && u in 0.35f..0.65f && mode != AppMode.MENU) {
+                    pinchTarget = PinchTarget.PANEL_MOVE; panelDragSecond = false; return
+                }
+                if (u > 0.94f && v > 0.93f) {
+                    pinchTarget = PinchTarget.PANEL_RESIZE; panelDragSecond = false; return
+                }
+            }
+        // Second screen content
+        uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid, cursorX, cursorY)
+            ?.let { (u, v) ->
+                when (renderer.secondContent) {
+                    SecondContent.BROWSER -> {
+                        pinchTarget = PinchTarget.SECOND_BROWSER
+                        browser.touchDown(
+                            u * BrowserController.VIEWPORT_W,
+                            v * BrowserController.VIEWPORT_H)
+                        return
+                    }
+                    SecondContent.VIDEO -> {
+                        pinchTarget = PinchTarget.SECOND_VIDEO; return
+                    }
+                    SecondContent.MENU -> {
+                        pinchTarget = PinchTarget.SECOND_UI
+                        pinchRegion = ui.hitMain(u, v); return
+                    }
+                    SecondContent.NONE -> Unit
+                }
+            }
         when (mode) {
             AppMode.MENU -> {
                 uvInQuad(renderer.mainQuadNdc, renderer.mainQuadValid, cursorX, cursorY)?.let { (u, v) ->
@@ -637,7 +897,44 @@ class VrActivity : AppCompatActivity() {
                         (settings.screenHeightOffsetM + dy * 1.2f).coerceIn(-1.2f, 1.2f)
                 }
             }
-            PinchTarget.NONE -> Unit
+            PinchTarget.SECOND_BROWSER -> {
+                uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid, cursorX, cursorY)
+                    ?.let { (u, v) ->
+                        browser.touchMove(
+                            u * BrowserController.VIEWPORT_W,
+                            v * BrowserController.VIEWPORT_H)
+                    }
+            }
+            PinchTarget.SECOND_UI -> {
+                if (pinchDragged) {
+                    ui.dragScroll(dy * VrUi.MAIN_H * 0.9f)
+                    redrawMain()
+                }
+            }
+            PinchTarget.PANEL_MOVE -> {
+                // Dragging moves the panel around the user (yaw/pitch).
+                if (panelDragSecond) {
+                    settings.secondYawDeg =
+                        (settings.secondYawDeg + dx * 45f).coerceIn(-45f, 45f)
+                    settings.secondPitchDeg =
+                        (settings.secondPitchDeg + dy * 35f).coerceIn(-35f, 35f)
+                } else {
+                    settings.mainYawDeg =
+                        (settings.mainYawDeg + dx * 45f).coerceIn(-60f, 60f)
+                    settings.mainPitchDeg =
+                        (settings.mainPitchDeg + dy * 35f).coerceIn(-35f, 35f)
+                }
+            }
+            PinchTarget.PANEL_RESIZE -> {
+                if (panelDragSecond) {
+                    settings.secondPanelWidthM =
+                        (settings.secondPanelWidthM + dx * 2.4f).coerceIn(1.2f, 5.0f)
+                } else {
+                    settings.screenWidthM =
+                        (settings.screenWidthM + dx * 2.4f).coerceIn(1.6f, 6.0f)
+                }
+            }
+            PinchTarget.SECOND_VIDEO, PinchTarget.NONE -> Unit
         }
     }
 
@@ -661,12 +958,31 @@ class VrActivity : AppCompatActivity() {
                     }
                 }
             }
-            PinchTarget.VIDEO_CONTENT -> {
+            PinchTarget.VIDEO_CONTENT, PinchTarget.SECOND_VIDEO -> {
                 if (!pinchDragged) {
                     player.togglePlayPause()
                     feedback()
                     redrawBar()
                 }
+            }
+            PinchTarget.SECOND_BROWSER -> {
+                uvInQuad(renderer.secondQuadNdc, renderer.secondQuadValid, cursorX, cursorY)
+                    ?.let { (u, v) ->
+                        browser.touchUp(
+                            u * BrowserController.VIEWPORT_W,
+                            v * BrowserController.VIEWPORT_H)
+                    }
+                feedback()
+            }
+            PinchTarget.SECOND_UI -> {
+                if (!pinchDragged && pinchRegion != null) {
+                    feedback()
+                    dispatch(pinchRegion!!)
+                }
+            }
+            PinchTarget.PANEL_MOVE, PinchTarget.PANEL_RESIZE -> {
+                feedback(false)
+                setStatus("Screen অবস্থান/আকার সেট হয়েছে ✓")
             }
             PinchTarget.NONE -> Unit
         }
@@ -794,6 +1110,38 @@ class VrActivity : AppCompatActivity() {
                 mode = AppMode.BROWSER; applyMode(); syncBrowserUi(); redrawBar()
             }
             id == "bar:hide" -> { barVisible = false; applyMode() }
+            id == "scene:next" || id == "scene:prev" -> {
+                val delta = if (id == "scene:next") 1 else -1
+                val next = (settings.sceneIndex + delta + Scenes.ALL.size) % Scenes.ALL.size
+                loadScene(next)
+                setStatus("🏝 Scene: ${Scenes.ALL[next].nameBn}")
+                if (mode == AppMode.MENU) redrawMain()
+            }
+            id == "screen:+" || id == "screen:-" -> {
+                val delta = if (id == "screen:+") 0.3f else -0.3f
+                settings.screenWidthM =
+                    (settings.screenWidthM + delta).coerceIn(1.6f, 6.0f)
+                setStatus("🖥 Screen আকার: ${"%.1f".format(settings.screenWidthM)} m")
+                if (mode == AppMode.MENU) redrawMain()
+            }
+            id == "dual:toggle" -> {
+                settings.dualScreen = !settings.dualScreen
+                if (settings.dualScreen) browser.ensureTab()
+                applyMode()
+                setStatus(
+                    if (settings.dualScreen)
+                        "🖥🖥 Dual screen চালু — পাশের screen-এ তাকান"
+                    else "🖥 Dual screen বন্ধ")
+                if (mode == AppMode.MENU) redrawMain()
+                if (mode != AppMode.MENU && barVisible) redrawBar()
+            }
+            id == "panels:reset" -> {
+                settings.mainYawDeg = 0f; settings.mainPitchDeg = 0f
+                settings.secondYawDeg = 0f; settings.secondPitchDeg = 0f
+                settings.screenWidthM = 3.4f; settings.secondPanelWidthM = 2.4f
+                setStatus("↺ Screen অবস্থান reset হয়েছে")
+                redrawMain()
+            }
 
             id == "videos:search" -> openKeyboard(KeyboardTarget.VIDEO_SEARCH, ui.videoSearch)
             id == "videos:sort" -> {
@@ -993,8 +1341,19 @@ class VrActivity : AppCompatActivity() {
                 (settings.handSensitivity + if (up) 0.1f else -0.1f).coerceIn(0.5f, 2.5f)
             "fps" -> settings.cameraFps =
                 (settings.cameraFps + if (up) 4 else -4).coerceIn(10, 30)
-            "hand" -> settings.preferLeftHand = !settings.preferLeftHand
+            "secondw" -> settings.secondPanelWidthM =
+                (settings.secondPanelWidthM + if (up) 0.2f else -0.2f).coerceIn(1.2f, 5.0f)
+            "mousesens" -> settings.mouseSensitivity =
+                (settings.mouseSensitivity + if (up) 0.15f else -0.15f).coerceIn(0.3f, 3.0f)
+            "hand" -> settings.handMode = (settings.handMode + 1) % 3
             "gaze" -> settings.gazeFallback = !settings.gazeFallback
+            "dual" -> {
+                settings.dualScreen = !settings.dualScreen
+                if (settings.dualScreen) browser.ensureTab()
+                applyMode()
+            }
+            "secondside" -> settings.secondPanelSide = -settings.secondPanelSide
+            "headflip" -> settings.headFlip = !settings.headFlip
         }
         redrawMain()
     }

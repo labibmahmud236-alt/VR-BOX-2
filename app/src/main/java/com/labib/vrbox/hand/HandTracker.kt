@@ -94,9 +94,9 @@ class HandTracker(
                     .setBaseOptions(base)
                     .setRunningMode(RunningMode.LIVE_STREAM)
                     .setNumHands(1)
-                    .setMinHandDetectionConfidence(0.5f)
-                    .setMinHandPresenceConfidence(0.5f)
-                    .setMinTrackingConfidence(0.5f)
+                    .setMinHandDetectionConfidence(0.4f)
+                    .setMinHandPresenceConfidence(0.4f)
+                    .setMinTrackingConfidence(0.4f)
                     .setResultListener { result, _ -> handleResult(result) }
                     .setErrorListener { e -> Log.e(TAG, "HandLandmarker error", e) }
                     .build()
@@ -185,11 +185,17 @@ class HandTracker(
         }
         val lm = hands[0]
         val label = result.handednesses().firstOrNull()?.firstOrNull()?.categoryName()
+        // Default (handMode 0) accepts EITHER hand — v1.0.x filtered to one
+        // hand with a guessed label flip, which could hide the cursor entirely.
         // MediaPipe handedness assumes a mirrored selfie view; the rear camera
         // is not mirrored, so the label is flipped relative to the real hand.
         val isRealLeft = label == "Right"
-        if (settings.preferLeftHand != isRealLeft && label != null) {
-            // Wrong hand: treat as not detected so the user switches hands.
+        val wrongHand = when (settings.handMode) {
+            1 -> label != null && isRealLeft   // right hand only
+            2 -> label != null && !isRealLeft  // left hand only
+            else -> false
+        }
+        if (wrongHand) {
             onState(emptyState())
             return
         }

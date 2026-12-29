@@ -17,6 +17,9 @@ import kotlin.math.tan
 
 enum class ContentMode { MENU, VIDEO, BROWSER, VIDEO_180, VIDEO_360 }
 
+/** What the optional second floating screen shows (dual-screen mode). */
+enum class SecondContent { NONE, VIDEO, BROWSER, MENU }
+
 /**
  * Stereo VR renderer.
  *
@@ -45,13 +48,17 @@ class VrRenderer(
     @Volatile var handMissing: Boolean = true
     @Volatile var gazeProgress: Float = -1f
     @Volatile var renderScale: Float = 1.0f
+    @Volatile var secondContent: SecondContent = SecondContent.NONE
 
     /** Projected main-screen corners in eye-local NDC: TL,TR,BR,BL as x,y pairs. */
     val mainQuadNdc = FloatArray(8)
     /** Projected control-bar corners in eye-local NDC. */
     val barQuadNdc = FloatArray(8)
+    /** Projected second-screen corners in eye-local NDC. */
+    val secondQuadNdc = FloatArray(8)
     @Volatile var mainQuadValid: Boolean = false
     @Volatile var barQuadValid: Boolean = false
+    @Volatile var secondQuadValid: Boolean = false
     @Volatile var fps: Int = 0
 
     var onVideoSurfaceReady: ((SurfaceTexture) -> Unit)? = null
@@ -97,6 +104,8 @@ class VrRenderer(
     private var screenMeshKey: String = ""
     private var barMesh: Mesh? = null
     private var barMeshKey: String = ""
+    private var secondMesh: Mesh? = null
+    private var secondMeshKey: String = ""
 
     private var frameCount = 0
     private var fpsWindowStart = System.nanoTime()
@@ -260,6 +269,13 @@ class VrRenderer(
                 progOes, videoTex, oesRect(eye, sbs3d), 1f, videoSurfaceTexture)
         }
 
+        // Second floating screen (dual-screen mode), angled to the side
+        if (secondContent != SecondContent.NONE &&
+            contentMode != ContentMode.VIDEO_180 &&
+            contentMode != ContentMode.VIDEO_360) {
+            drawSecondScreen(view, proj, eye)
+        }
+
         if (barVisible && barTex != 0) {
             val (model, mesh) = barModelAndMesh()
             drawTextured(mesh, model, view, proj, prog2d, barTex,
@@ -276,10 +292,52 @@ class VrRenderer(
         if (sbs) floatArrayOf(eye * 0.5f, 1f, 0.5f, -1f)
         else floatArrayOf(0f, 1f, 1f, -1f)
 
-    private fun screenModel(): FloatArray {
+    /** Panel placement: yaw/pitch around the user, then out to its distance. */
+    private fun panelModel(yawDeg: Float, pitchDeg: Float, heightM: Float,
+                           distanceM: Float): FloatArray {
         val m = FloatArray(16); Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, 0f, settings.screenHeightOffsetM, -settings.screenDistanceM)
+        Matrix.rotateM(m, 0, yawDeg, 0f, 1f, 0f)
+        Matrix.rotateM(m, 0, pitchDeg, 1f, 0f, 0f)
+        Matrix.translateM(m, 0, 0f, heightM, -distanceM)
         return m
+    }
+
+    private fun screenModel(): FloatArray = panelModel(
+        settings.mainYawDeg, settings.mainPitchDeg,
+        settings.screenHeightOffsetM, settings.screenDistanceM
+    )
+
+    private fun secondHeight(): Float {
+        val w = settings.secondPanelWidthM
+        return if (secondContent == SecondContent.VIDEO)
+            (w / videoAspect.coerceIn(0.4f, 3.5f)).coerceAtMost(w * 0.85f)
+        else w * 9f / 16f
+    }
+
+    private fun secondModel(): FloatArray = panelModel(
+        settings.secondPanelSide * SECOND_YAW_DEG + settings.secondYawDeg,
+        settings.secondPitchDeg,
+        settings.screenHeightOffsetM, settings.screenDistanceM
+    )
+
+    private fun drawSecondScreen(view: FloatArray, proj: FloatArray, eye: Int) {
+        val w = settings.secondPanelWidthM
+        val h = secondHeight()
+        val key = "$w|$h|${settings.screenCurve}"
+        if (key != secondMeshKey) {
+            secondMeshKey = key
+            secondMesh = Mesh.screen(w, h, settings.screenCurve)
+        }
+        val model = secondModel()
+        when (secondContent) {
+            SecondContent.VIDEO -> drawTextured(secondMesh!!, model, view, proj,
+                progOes, videoTex, oesRect(eye, sbs3d), 1f, videoSurfaceTexture)
+            SecondContent.BROWSER -> drawTextured(secondMesh!!, model, view, proj,
+                progOes, browserTex, oesRect(eye, false), 1f, browserSurfaceTexture)
+            SecondContent.MENU -> if (uiTex != 0) drawTextured(secondMesh!!, model,
+                view, proj, prog2d, uiTex, floatArrayOf(0f, 0f, 1f, 1f), 1f, null)
+            SecondContent.NONE -> Unit
+        }
     }
 
     private fun drawScreen(view: FloatArray, proj: FloatArray, prog: Int, tex: Int,
@@ -299,9 +357,9 @@ class VrRenderer(
         val h = w * BAR_H.toFloat() / BAR_W.toFloat()
         val key = "$w|$h"
         if (key != barMeshKey) { barMeshKey = key; barMesh = Mesh.quad(w, h) }
-        val m = FloatArray(16); Matrix.setIdentityM(m, 0)
         val y = settings.screenHeightOffsetM - screenHeight() / 2f - h / 2f - 0.14f
-        Matrix.translateM(m, 0, 0f, y, -settings.screenDistanceM + 0.15f)
+        val m = panelModel(settings.mainYawDeg, settings.mainPitchDeg, y,
+            settings.screenDistanceM - 0.15f)
         Matrix.rotateM(m, 0, -14f, 1f, 0f, 0f)
         return m to barMesh!!
     }
@@ -358,6 +416,18 @@ class VrRenderer(
             )
             barQuadValid = projectCorners(vp, barModel, bc, barQuadNdc)
         } else barQuadValid = false
+
+        if (secondContent != SecondContent.NONE &&
+            contentMode != ContentMode.VIDEO_180 &&
+            contentMode != ContentMode.VIDEO_360) {
+            val sw = settings.secondPanelWidthM
+            val sh = secondHeight()
+            val sc = arrayOf(
+                floatArrayOf(-sw / 2f, sh / 2f, 0f), floatArrayOf(sw / 2f, sh / 2f, 0f),
+                floatArrayOf(sw / 2f, -sh / 2f, 0f), floatArrayOf(-sw / 2f, -sh / 2f, 0f)
+            )
+            secondQuadValid = projectCorners(vp, secondModel(), sc, secondQuadNdc)
+        } else secondQuadValid = false
     }
 
     private fun projectCorners(vp: FloatArray, model: FloatArray,
@@ -390,6 +460,8 @@ class VrRenderer(
         const val BROWSER_H = 720
         const val BAR_W = 1600
         const val BAR_H = 380
+        /** Second screen sits this many degrees to the side. */
+        const val SECOND_YAW_DEG = 42f
         /** tan(fovY/2), for cursor ray maths if needed. */
         val TAN_HALF_FOV = tan(Math.toRadians(FOV_Y / 2.0)).toFloat()
     }

@@ -67,4 +67,33 @@ class SettingsStore(context: Context) {
         set(v) { field = v; prefs.edit().putBoolean("gaze", v).apply() }
     var menuVisibleDefault: Boolean = prefs.getBoolean("menu_default", true)
         set(v) { field = v; prefs.edit().putBoolean("menu_default", v).apply() }
+
+    // ---- v1.1: customization / multi-screen / mouse ----
+    /** 0 = any hand, 1 = right hand only, 2 = left hand only. */
+    var handMode: Int = prefs.getInt("hand_mode", 0)
+        set(v) { field = v; prefs.edit().putInt("hand_mode", v).apply() }
+    /** Phone inserted flipped in the box (head tracking mirror fix). */
+    var headFlip: Boolean = prefs.getBoolean("head_flip", false)
+        set(v) { field = v; prefs.edit().putBoolean("head_flip", v).apply() }
+    /** Show a second floating screen beside the main one. */
+    var dualScreen: Boolean = prefs.getBoolean("dual_screen", false)
+        set(v) { field = v; prefs.edit().putBoolean("dual_screen", v).apply() }
+    /** -1 = second screen on the left, +1 = on the right. */
+    var secondPanelSide: Int = prefs.getInt("second_side", 1)
+        set(v) { field = v; prefs.edit().putInt("second_side", v).apply() }
+    /** Second screen width in metres. */
+    var secondPanelWidthM: Float = prefs.getFloat("second_w", 2.4f)
+        set(v) { field = v; prefs.edit().putFloat("second_w", v).apply() }
+    /** Panel placement offsets (degrees), set by pinch-dragging a panel's top edge. */
+    var mainYawDeg: Float = prefs.getFloat("main_yaw", 0f)
+        set(v) { field = v; prefs.edit().putFloat("main_yaw", v).apply() }
+    var mainPitchDeg: Float = prefs.getFloat("main_pitch", 0f)
+        set(v) { field = v; prefs.edit().putFloat("main_pitch", v).apply() }
+    var secondYawDeg: Float = prefs.getFloat("second_yaw", 0f)
+        set(v) { field = v; prefs.edit().putFloat("second_yaw", v).apply() }
+    var secondPitchDeg: Float = prefs.getFloat("second_pitch", 0f)
+        set(v) { field = v; prefs.edit().putFloat("second_pitch", v).apply() }
+    /** Bluetooth/USB mouse cursor speed multiplier. */
+    var mouseSensitivity: Float = prefs.getFloat("mouse_sens", 1.0f)
+        set(v) { field = v; prefs.edit().putFloat("mouse_sens", v).apply() }
 }

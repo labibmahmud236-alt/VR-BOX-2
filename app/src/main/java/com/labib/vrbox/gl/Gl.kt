@@ -243,6 +243,19 @@ object Shaders {
         uniform float uAspect;
         uniform float uHandMissing; // 1 = show amber dot
         uniform float uGaze;        // 0..1 dwell progress ring at centre, <0 hidden
+        float sdTri(vec2 p, vec2 a, vec2 b, vec2 c) {
+            vec2 e0 = b - a; vec2 e1 = c - b; vec2 e2 = a - c;
+            vec2 v0 = p - a; vec2 v1 = p - b; vec2 v2 = p - c;
+            vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+            vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+            vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+            float s = sign(e0.x * e2.y - e0.y * e2.x);
+            vec2 d = min(min(
+                vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+            return -sqrt(d.x) * sign(d.y);
+        }
         void main() {
             vec2 uv = vUv;
             vec2 cc = uv - 0.5;
@@ -255,20 +268,31 @@ object Shaders {
                 vec2 fboUv = uEyeRect.xy + src * uEyeRect.zw;
                 col = texture2D(uTex, fboUv).rgb;
             }
-            // Hand cursor (view-space, same in both eyes)
+            // Mouse-arrow cursor (view-space, same in both eyes).
+            // Big and high-contrast so the user can always see where the
+            // hand/mouse pointer is; turns green while pinching/clicking.
             if (uCursor.x <= 2.0) {
                 vec2 p = (uv * 2.0 - 1.0);
                 vec2 d = p - uCursor;
                 d.x *= uAspect;
                 float dist = length(d);
-                float ring = smoothstep(0.030, 0.026, dist) - smoothstep(0.020, 0.016, dist);
-                float dot_ = smoothstep(0.008, 0.005, dist);
-                vec3 cursorCol = uCursorDown > 0.5 ? vec3(0.35, 0.95, 0.45) : vec3(1.0, 0.85, 0.25);
-                col = mix(col, cursorCol, clamp(ring + dot_, 0.0, 1.0));
-                if (uCursorDown > 0.5) {
-                    float fill = smoothstep(0.026, 0.010, dist) * 0.35;
-                    col = mix(col, cursorCol, fill);
-                }
+                // Soft halo ring around the pointer
+                float ring = smoothstep(0.052, 0.047, dist) - smoothstep(0.040, 0.035, dist);
+                vec3 ringCol = uCursorDown > 0.5 ? vec3(0.35, 0.95, 0.45) : vec3(1.0, 0.85, 0.25);
+                col = mix(col, ringCol, ring * 0.9);
+                // Arrow shape: union of two triangles (head + tail),
+                // tip at the cursor point, body down-right like a PC mouse.
+                float arrow = sdTri(d, vec2(0.0, 0.0), vec2(0.034, -0.030), vec2(0.013, -0.034));
+                arrow = min(arrow, sdTri(d, vec2(0.0, 0.0), vec2(0.013, -0.034), vec2(0.006, -0.058)));
+                arrow = min(arrow, sdTri(d, vec2(0.006, -0.058), vec2(0.013, -0.034), vec2(0.024, -0.062)));
+                arrow = min(arrow, sdTri(d, vec2(0.0, 0.0), vec2(0.006, -0.058), vec2(-0.016, -0.042)));
+                float outline = smoothstep(0.006, 0.003, arrow);
+                float fill = smoothstep(0.0015, -0.0015, arrow);
+                col = mix(col, vec3(0.0), outline);
+                vec3 arrowCol = uCursorDown > 0.5 ? vec3(0.45, 1.0, 0.55) : vec3(1.0);
+                col = mix(col, arrowCol, fill);
+                // Tip dot
+                col = mix(col, ringCol, smoothstep(0.007, 0.004, dist));
             }
             // Gaze dwell ring at centre
             if (uGaze >= 0.0) {
@@ -280,11 +304,13 @@ object Shaders {
                 float ring = smoothstep(0.055, 0.050, dist) - smoothstep(0.042, 0.038, dist);
                 if (frac <= uGaze) col = mix(col, vec3(0.4, 0.8, 1.0), ring);
             }
-            // Hand-not-detected amber dot, top centre
+            // Hand-not-detected amber indicator, top centre
             if (uHandMissing > 0.5) {
-                vec2 p = uv - vec2(0.5, 0.94);
+                vec2 p = uv - vec2(0.5, 0.93);
                 p.x *= uAspect;
-                if (length(p) < 0.018) col = vec3(1.0, 0.62, 0.1);
+                float pill = length(vec2(max(abs(p.x) - 0.055, 0.0), p.y));
+                if (pill < 0.026) col = mix(col, vec3(0.45, 0.25, 0.02), 0.85);
+                if (length(p) < 0.016) col = vec3(1.0, 0.62, 0.1);
             }
             gl_FragColor = vec4(col * uBrightness, 1.0);
         }
